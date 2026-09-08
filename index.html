@@ -63,7 +63,7 @@
 
     <button class="btn btn-green big" id="btn-start">🚀 START!</button>
 
-    <button class="linkbtn" id="btn-settings">☁️ Voortgang delen tussen apparaten</button>
+    <button class="linkbtn" id="btn-settings">☁️ Share progress between devices</button>
     <p class="sync-state" id="sync-state"></p>
   </div>
 </template>
@@ -81,6 +81,7 @@
 
     <button class="btn btn-blue listen" id="btn-listen">🔊 LUISTER NOG EEN KEER</button>
     <p class="muted center tip">Tip: druk op Enter bij een leeg vakje om het woord opnieuw te horen</p>
+    <p class="center tip" id="audio-warn" hidden></p>
 
     <div class="speed-row compact">
       <span class="emoji">🐢</span>
@@ -133,41 +134,55 @@
 <template id="tpl-settings">
   <div class="screen">
     <header class="banner small">
-      <h1>☁️ Voortgang delen</h1>
-      <p class="sub">Gebruik dezelfde code op elk apparaat</p>
+      <h1>☁️ Share progress</h1>
+      <p class="sub">Use the same code on every device</p>
     </header>
 
     <section class="card">
-      <h2>Hoe werkt het?</h2>
+      <h2>How does it work?</h2>
       <p class="muted">
-        Vul hieronder je Firebase-adres en een geheime code in. Op elk apparaat
-        waar je hetzelfde invult, worden de sterwoorden automatisch samengevoegd.
-        Zonder deze instelling blijft alles gewoon op dit apparaat bewaard.
+        Fill in your Firebase address and a secret code below. On every device
+        where you enter the same details, the starred words are merged
+        automatically. Without this, everything simply stays on this device.
       </p>
     </section>
 
     <section class="card">
-      <h2>Firebase-adres</h2>
-      <input type="url" id="fb-url" class="text-input" placeholder="https://mijn-project-default-rtdb.europe-west1.firebasedatabase.app">
-      <h2>Geheime code</h2>
-      <input type="text" id="fb-code" class="text-input" placeholder="bijv. saja-1234-geheim">
+      <h2>Firebase address</h2>
+      <input type="url" id="fb-url" class="text-input" placeholder="https://my-project-default-rtdb.europe-west1.firebasedatabase.app">
+      <h2>Secret code</h2>
+      <input type="text" id="fb-code" class="text-input" placeholder="e.g. saja-1234-secret">
       <div class="btn-row">
-        <button class="btn btn-green grow" id="btn-save-sync">💾 Opslaan &amp; testen</button>
-        <button class="btn btn-grey" id="btn-clear-sync">Wissen</button>
+        <button class="btn btn-green grow" id="btn-save-sync">💾 Save &amp; test</button>
+        <button class="btn btn-grey" id="btn-clear-sync">Clear</button>
       </div>
       <p class="muted" id="sync-msg"></p>
     </section>
 
     <section class="card">
-      <h2>⭐ Sterwoorden op dit apparaat</h2>
+      <h2>⭐ Starred words on this device</h2>
       <p class="muted" id="star-total"></p>
       <div class="btn-row">
-        <button class="btn btn-blue grow" id="btn-sync-now">🔄 Nu synchroniseren</button>
-        <button class="btn btn-grey" id="btn-clear-stars">Sterwoorden wissen</button>
+        <button class="btn btn-blue grow" id="btn-sync-now">🔄 Sync now</button>
       </div>
     </section>
 
-    <button class="btn btn-green big" id="btn-back">⬅️ Terug</button>
+    <section class="card">
+      <h2>💾 Backup</h2>
+      <p class="muted">
+        Save the starred words to a file. Useful as a backup, or to carry
+        them over to another device. Restoring merges the words, so nothing
+        is lost.
+      </p>
+      <div class="btn-row">
+        <button class="btn btn-purple grow" id="btn-export-stars">⬇️ Save to file</button>
+        <button class="btn btn-yellow grow" id="btn-import-stars">⬆️ Restore</button>
+      </div>
+      <input type="file" id="star-file" accept="application/json,.json" hidden>
+      <p class="muted" id="backup-msg"></p>
+    </section>
+
+    <button class="btn btn-green big" id="btn-back">⬅️ Back</button>
   </div>
 </template>
 

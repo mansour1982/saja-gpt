@@ -6,6 +6,7 @@
 
 const ALL_MIX = "🌍 Alle categorieën door elkaar";
 const LS_STARS = "saja.stars";
+const LS_STARMETA = "saja.starmeta";
 const LS_SYNC = "saja.sync";
 const LS_SPEED = "saja.speed";
 const LS_TRACK = "saja.track";
@@ -18,6 +19,7 @@ const COMPLIMENTS = [
 const state = {
   data: null,
   stars: new Set(),
+  starMeta: {},           // word -> {s:1 starred | 0 removed, t: epoch ms}
   sync: null,             // {url, code}
   speed: 1.0,
   track: true,
@@ -184,6 +186,17 @@ function stopSpeech() {
   try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
 }
 
+/* The recorded voice is much clearer than the device's built-in one, so when we
+   have to fall back, say so instead of letting it look like bad audio. */
+function showAudioWarning(on) {
+  const el = document.getElementById("audio-warn");
+  if (!el) return;
+  el.textContent = on
+    ? "⚠️ Kon de opgenomen stem niet laden — je hoort nu de stem van dit apparaat."
+    : "";
+  el.hidden = !on;
+}
+
 function speakBrowser(word, token) {
   if (!("speechSynthesis" in window)) return;
   try {
@@ -203,21 +216,30 @@ function speak(word) {
   const token = state.audioToken;
 
   const url = audioUrl(word);
+  // No recording for this text (e.g. a whole sentence) is expected, not a fault.
   if (!url) { speakBrowser(word, token); return; }
-  const a = audioElement();
-  a.onerror = () => {
-    if (token === state.audioToken) speakBrowser(word, token);
+  const fallback = () => {
+    if (token !== state.audioToken) return;
+    showAudioWarning(true);
+    speakBrowser(word, token);
   };
+  const a = audioElement();
+  a.onerror = fallback;
   a.src = url;
   a.currentTime = 0;
   a.playbackRate = Math.max(0.5, Math.min(1.4, state.speed));
   state.audio = a;
   const p = a.play();
   if (p && typeof p.catch === "function") {
-    p.catch(() => {
-      if (token === state.audioToken) speakBrowser(word, token);
+    p.catch((err) => {
+      // A play() rejected by autoplay rules is not a broken file.
+      if (err && err.name === "NotAllowedError") return;
+      fallback();
     });
+  } else {
+    showAudioWarning(false);
   }
+  a.onplaying = () => showAudioWarning(false);
 }
 
 function prefetch(words) {
@@ -233,8 +255,46 @@ function prefetch(words) {
 /* ---------------------------------------------------------------
    Starred words + cross-device sync
    --------------------------------------------------------------- */
+/* Every star change is stamped, and un-starring leaves a tombstone ({s:0}).
+   Without those tombstones a merge can only ever add words, so a word removed
+   on the iPad came straight back from the laptop on the next sync. */
+function markStar(word, starred) {
+  const k = String(word).trim().toLowerCase();
+  if (!k) return;
+  if (starred) state.stars.add(k); else state.stars.delete(k);
+  state.starMeta[k] = { s: starred ? 1 : 0, t: Date.now() };
+}
+
+/* Older devices (and file backups) only send a plain word list. Treat those as
+   "starred, long ago" so a newer un-star on this device still wins. */
+function metaFromList(list) {
+  const out = {};
+  for (const w of list || []) {
+    const k = String(w).trim().toLowerCase();
+    if (k) out[k] = { s: 1, t: 0 };
+  }
+  return out;
+}
+
+function mergeMeta(local, remote) {
+  const out = {};
+  for (const k of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+    const a = local[k], b = remote[k];
+    if (!a || !b) { out[k] = a || b; continue; }
+    if (b.t > a.t) out[k] = b;
+    else if (a.t > b.t) out[k] = a;
+    else out[k] = (a.s || b.s) ? { s: 1, t: a.t } : a; // same moment: keep it
+  }
+  return out;
+}
+
+function starsFromMeta(meta) {
+  return new Set(Object.keys(meta).filter((k) => meta[k].s === 1));
+}
+
 function saveStars() {
   lsSet(LS_STARS, [...state.stars].sort());
+  lsSet(LS_STARMETA, state.starMeta);
   pushStars();
 }
 
@@ -252,14 +312,21 @@ async function pullStars() {
     const r = await fetch(url, { cache: "no-store" });
     if (!r.ok) return { ok: false, reason: "http " + r.status };
     const body = await r.json();
-    const remote = (body && body.starred) || [];
-    let added = 0;
-    for (const w of remote) {
-      const k = String(w).trim().toLowerCase();
-      if (k && !state.stars.has(k)) { state.stars.add(k); added++; }
+    const remoteList = (body && body.starred) || [];
+    const remoteMeta = (body && body.meta) || metaFromList(remoteList);
+
+    const before = new Set(state.stars);
+    state.starMeta = mergeMeta(state.starMeta, remoteMeta);
+    state.stars = starsFromMeta(state.starMeta);
+
+    let added = 0, removed = 0;
+    for (const k of state.stars) if (!before.has(k)) added++;
+    for (const k of before) if (!state.stars.has(k)) removed++;
+    if (added || removed) {
+      lsSet(LS_STARS, [...state.stars].sort());
+      lsSet(LS_STARMETA, state.starMeta);
     }
-    if (added) lsSet(LS_STARS, [...state.stars].sort());
-    return { ok: true, added, remote: remote.length };
+    return { ok: true, added, removed, remote: remoteList.length };
   } catch (e) {
     return { ok: false, reason: String(e.message || e) };
   }
@@ -272,7 +339,11 @@ async function pushStars() {
     const r = await fetch(url, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ starred: [...state.stars].sort(), updated: Date.now() }),
+      body: JSON.stringify({
+        starred: [...state.stars].sort(),
+        meta: state.starMeta,
+        updated: Date.now(),
+      }),
     });
     return r.ok ? { ok: true } : { ok: false, reason: "http " + r.status };
   } catch (e) {
@@ -280,12 +351,86 @@ async function pushStars() {
   }
 }
 
-/* Merge local + remote, then write the union back. */
+/* "3 added, 1 removed" — removals only became possible with tombstones, so
+   they need saying out loud or a vanished word looks like a bug. */
+function syncChangeText(res) {
+  const bits = [];
+  if (res.added) bits.push(`${res.added} added`);
+  if (res.removed) bits.push(`${res.removed} removed`);
+  return bits.length ? bits.join(", ") + "." : "";
+}
+
 async function syncNow() {
   const pulled = await pullStars();
   if (!pulled.ok) return pulled;
   const pushed = await pushStars();
-  return pushed.ok ? { ok: true, added: pulled.added } : pushed;
+  return pushed.ok
+    ? { ok: true, added: pulled.added, removed: pulled.removed }
+    : pushed;
+}
+
+/* ---------------------------------------------------------------
+   Backup: write the stars to a file, and read one back in
+   --------------------------------------------------------------- */
+const STAR_FILE_NAME = "Saja_sterwoorden.json";
+
+/* Every word in the list, so a backup can't smuggle in words that
+   would sit in the star list forever without ever being practised. */
+function knownWords() {
+  const set = new Set();
+  const cats = (state.data && state.data.categories) || {};
+  for (const list of Object.values(cats)) {
+    for (const w of list) set.add(String(w).trim().toLowerCase());
+  }
+  return set;
+}
+
+/* Deliberately the same shape the macOS app writes, so a single
+   file works in both places. */
+function exportStars() {
+  const words = [...state.stars].sort();
+  const blob = new Blob([JSON.stringify({ starred_words: words }, null, 2)],
+                        { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = STAR_FILE_NAME;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  // Safari still needs the blob a moment after the click.
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return words.length;
+}
+
+/* Accepts the macOS format, the sync format, or a bare list. */
+function wordsFromBackup(data) {
+  const list = Array.isArray(data) ? data
+    : data && Array.isArray(data.starred_words) ? data.starred_words
+    : data && Array.isArray(data.starred) ? data.starred
+    : null;
+  if (!list) return null;
+  return list.map((w) => String(w).trim().toLowerCase()).filter(Boolean);
+}
+
+async function importStars(file) {
+  let data;
+  try {
+    data = JSON.parse(await file.text());
+  } catch (e) {
+    return { ok: false, reason: "I couldn't read that file" };
+  }
+  const words = wordsFromBackup(data);
+  if (!words) return { ok: false, reason: "there are no starred words in it" };
+
+  const known = knownWords();
+  let added = 0, skipped = 0;
+  for (const w of words) {
+    if (!known.has(w)) { skipped++; continue; }
+    if (!state.stars.has(w)) { markStar(w, true); added++; }
+  }
+  if (added) saveStars();
+  return { ok: true, added, skipped, total: words.length };
 }
 
 /* ---------------------------------------------------------------
@@ -364,13 +509,21 @@ function showHome() {
   });
 
   wireSpeed("speed", "speed-label");
-  $("btn-testvoice").addEventListener("click", () => speak("hallo, dit is de stem"));
+  // Demo a real word from the chosen category, so the sample uses the same
+  // pre-made MP3 Saja will actually hear. The old fixed sentence had no MP3,
+  // so it always fell back to the browser voice and sounded far worse.
+  $("btn-testvoice").addEventListener("click", () => {
+    const pool = wordsForCategory(sel.value).filter((w) => audioUrl(w));
+    speak(pool.length
+      ? pool[Math.floor(Math.random() * pool.length)]
+      : "hallo, dit is de stem");
+  });
   $("btn-start").addEventListener("click", () => startQuiz(sel.value, mode));
   $("btn-settings").addEventListener("click", showSettings);
 
   $("sync-state").textContent = syncEndpoint()
-    ? "☁️ Voortgang wordt gedeeld tussen apparaten."
-    : "📱 Voortgang wordt alleen op dit apparaat bewaard.";
+    ? "☁️ Progress is shared between devices."
+    : "📱 Progress is saved on this device only.";
 
   refresh();
   markMode();
@@ -534,8 +687,7 @@ function refreshStarButton() {
 function toggleStar() {
   const item = current();
   if (!item) return;
-  if (state.stars.has(item.word)) state.stars.delete(item.word);
-  else state.stars.add(item.word);
+  markStar(item.word, !state.stars.has(item.word));
   saveStars();
   refreshStarButton();
 }
@@ -572,7 +724,7 @@ function checkAnswer() {
   } else {
     item.status = "wrong";
     $("entry-border").style.background = "var(--red)";
-    state.stars.add(item.word);
+    markStar(item.word, true);
     saveStars();
 
     box.className = "fb no";
@@ -697,30 +849,34 @@ function showResult() {
 /* ---------------------------------------------------------------
    SETTINGS / SYNC
    --------------------------------------------------------------- */
+function starTotalText() {
+  const n = state.stars.size;
+  return `You have ${n} starred word${n === 1 ? "" : "s"} saved.`;
+}
+
 function showSettings() {
   stopSpeech();
   show("tpl-settings");
 
   $("fb-url").value = (state.sync && state.sync.url) || "";
   $("fb-code").value = (state.sync && state.sync.code) || "";
-  const total = state.stars.size;
-  $("star-total").textContent = `Je hebt ${total} sterwoord${total === 1 ? "" : "en"} bewaard.`;
+  $("star-total").textContent = starTotalText();
 
   $("btn-save-sync").addEventListener("click", async () => {
     const url = $("fb-url").value.trim();
     const code = $("fb-code").value.trim();
     if (!url || !code) {
-      $("sync-msg").textContent = "Vul allebei de velden in.";
+      $("sync-msg").textContent = "Please fill in both fields.";
       return;
     }
     state.sync = { url, code };
     lsSet(LS_SYNC, state.sync);
-    $("sync-msg").textContent = "Bezig met testen…";
+    $("sync-msg").textContent = "Testing…";
     const res = await syncNow();
     $("sync-msg").textContent = res.ok
-      ? `✅ Gelukt! ${res.added ? res.added + " woorden opgehaald." : "Alles is bijgewerkt."}`
-      : `❌ Niet gelukt (${res.reason}). Controleer het adres en de regels in Firebase.`;
-    $("star-total").textContent = `Je hebt ${state.stars.size} sterwoorden bewaard.`;
+      ? `✅ It works! ${syncChangeText(res) || "Everything is up to date."}`
+      : `❌ Didn't work (${res.reason}). Check the address and the rules in Firebase.`;
+    $("star-total").textContent = starTotalText();
   });
 
   $("btn-clear-sync").addEventListener("click", () => {
@@ -728,23 +884,50 @@ function showSettings() {
     lsSet(LS_SYNC, null);
     $("fb-url").value = "";
     $("fb-code").value = "";
-    $("sync-msg").textContent = "Synchroniseren staat uit.";
+    $("sync-msg").textContent = "Syncing is switched off.";
   });
 
   $("btn-sync-now").addEventListener("click", async () => {
-    $("sync-msg").textContent = "Bezig…";
+    $("sync-msg").textContent = "Working…";
     const res = await syncNow();
     $("sync-msg").textContent = res.ok
-      ? `✅ Klaar. ${res.added ? res.added + " nieuwe woorden opgehaald." : "Alles was al bij."}`
-      : `❌ Niet gelukt (${res.reason}).`;
-    $("star-total").textContent = `Je hebt ${state.stars.size} sterwoorden bewaard.`;
+      ? `✅ Done. ${syncChangeText(res) || "Everything was already up to date."}`
+      : `❌ Didn't work (${res.reason}).`;
+    $("star-total").textContent = starTotalText();
   });
 
-  $("btn-clear-stars").addEventListener("click", () => {
-    if (!confirm("Weet je het zeker? Alle sterwoorden worden gewist.")) return;
-    state.stars.clear();
-    saveStars();
-    $("star-total").textContent = "Je hebt 0 sterwoorden bewaard.";
+  $("btn-export-stars").addEventListener("click", () => {
+    if (!state.stars.size) {
+      $("backup-msg").textContent = "There are no starred words to save yet.";
+      return;
+    }
+    const n = exportStars();
+    $("backup-msg").textContent =
+      `✅ Saved ${n} starred word${n === 1 ? "" : "s"} to ${STAR_FILE_NAME}.`;
+  });
+
+  $("btn-import-stars").addEventListener("click", () => $("star-file").click());
+
+  $("star-file").addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    // Let the same file be picked twice in a row.
+    e.target.value = "";
+    if (!file) return;
+
+    $("backup-msg").textContent = "Reading…";
+    const res = await importStars(file);
+    if (!res.ok) {
+      $("backup-msg").textContent = `❌ Didn't work — ${res.reason}.`;
+      return;
+    }
+    let msg = res.added
+      ? `✅ Added ${res.added} new starred word${res.added === 1 ? "" : "s"}.`
+      : "✅ Done — you already had all of these.";
+    if (res.skipped) {
+      msg += ` (${res.skipped} word${res.skipped === 1 ? " is" : "s are"} not in the word list and ${res.skipped === 1 ? "was" : "were"} skipped.)`;
+    }
+    $("backup-msg").textContent = msg;
+    $("star-total").textContent = starTotalText();
   });
 
   $("btn-back").addEventListener("click", showHome);
@@ -755,6 +938,9 @@ function showSettings() {
    --------------------------------------------------------------- */
 async function boot() {
   state.stars = new Set(lsGet(LS_STARS, []));
+  // Stars saved before tombstones existed get t:0, so any later change wins.
+  state.starMeta = lsGet(LS_STARMETA, null) || metaFromList([...state.stars]);
+  state.stars = starsFromMeta(state.starMeta);
   state.sync = lsGet(LS_SYNC, null);
   state.speed = lsGet(LS_SPEED, 1.0);
   state.track = lsGet(LS_TRACK, true);

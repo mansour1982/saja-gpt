@@ -52,6 +52,7 @@ body{
 .muted.center{text-align:center}
 .italic{font-style:italic}
 .tip{font-size:13px;margin-top:4px}
+#audio-warn{color:#b23b00;font-weight:600}
 
 /* ---------- controls ---------- */
 .select,.text-input{
