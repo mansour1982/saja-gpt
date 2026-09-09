@@ -1,4 +1,4 @@
-const SHELL = "saja-shell-v16";
+const SHELL = "saja-shell-v17";
 const MEDIA = "saja-media-v1";
 
 const SHELL_FILES = [

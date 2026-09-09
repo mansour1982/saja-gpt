@@ -631,7 +631,10 @@ function showHome() {
 
   const sel = $("category");
   const optionLabel = (name) =>
-    (isDone(name) ? "✅ " : "") + (savedFor(name) ? "▶️ " : "") + name;
+    (isDone(name) ? "✅ " : "") +
+    (savedFor(name) ? "▶️ " : "") +
+    name +
+    ` (${wordsForCategory(name).length} woorden)`;
   for (const name of [ALL_MIX, ...categoryNames()]) {
     const o = document.createElement("option");
     o.value = name;
