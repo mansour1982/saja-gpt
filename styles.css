@@ -165,3 +165,32 @@ body{
 }
 .credit{font-size:13px;text-align:center;margin:14px 0}
 .credit a{color:var(--blue)}
+
+/* Grown-up list of starred words in Settings, with a remove button each. */
+.star-list {
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 10px 0;
+  border: 2px solid #e3e8f0;
+  border-radius: 12px;
+}
+.star-list:empty { border: 0; }
+.star-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #eef1f6;
+  font-size: 1.05rem;
+}
+.star-row:last-child { border-bottom: 0; }
+.star-del {
+  flex: 0 0 auto;
+  min-width: 44px;
+  padding: 6px 12px;
+  font-size: 1rem;
+  line-height: 1;
+}
+.btn:disabled { opacity: .75; cursor: default; }
+.legend { font-size: .95rem; opacity: .8; }

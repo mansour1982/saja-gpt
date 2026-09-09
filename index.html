@@ -39,6 +39,8 @@
     <section class="card">
       <h2>1️⃣ Welke categorie?</h2>
       <select id="category" class="select"></select>
+      <p class="muted legend">✅ = helemaal af &nbsp;·&nbsp; ▶️ = mee bezig</p>
+      <p class="muted" id="cat-progress"></p>
       <p class="muted" id="cat-count"></p>
       <p class="muted" id="done-note"></p>
       <button class="linkbtn" id="btn-undone" hidden>Vinkje weghalen</button>
@@ -173,6 +175,11 @@
     <section class="card">
       <h2>⭐ Starred words on this device</h2>
       <p class="muted" id="star-total"></p>
+      <p class="muted">
+        Saja can only add a star, never take one off. Remove them here.
+      </p>
+      <input type="search" id="star-search" class="text-input" placeholder="Search a starred word…">
+      <div id="star-list" class="star-list"></div>
       <div class="btn-row">
         <button class="btn btn-blue grow" id="btn-sync-now">🔄 Sync now</button>
       </div>

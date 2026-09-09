@@ -651,6 +651,12 @@ function showHome() {
     const cat = sel.value;
     const total = wordsForCategory(cat).length;
     const starred = starredForCategory(cat).length;
+    const names = categoryNames();
+    const doneN = names.filter(isDone).length;
+    const busyN = names.filter((n) => !isDone(n) && savedFor(n)).length;
+    $("cat-progress").textContent =
+      `✅ ${doneN} van de ${names.length} categorieën af` +
+      (busyN ? ` · ▶️ ${busyN} mee bezig` : "");
     $("cat-count").textContent = `Deze categorie heeft ${total} woorden.`;
     $("done-note").textContent = isDone(cat)
       ? `✅ Deze had je al af${dateText(doneAt(cat))}.`
@@ -904,12 +910,16 @@ function refreshStarButton() {
   b.textContent = on ? "⭐ Ster staat aan" : "☆ Zet ster aan";
   b.classList.toggle("btn-yellow", on);
   b.classList.toggle("btn-grey", !on);
+  /* A star can only be added, never taken off here. Saja should not be able to
+     drop a word out of her practice list; only a grown-up can, from Settings. */
+  b.disabled = on;
 }
 
 function toggleStar() {
   const item = current();
   if (!item) return;
-  markStar(item.word, !state.stars.has(item.word));
+  if (state.stars.has(item.word)) return;
+  markStar(item.word, true);
   saveStars();
   refreshStarButton();
 }
@@ -1117,6 +1127,13 @@ function starTotalText() {
   return `You have ${n} starred word${n === 1 ? "" : "s"} saved.`;
 }
 
+function emptyNote(text) {
+  const p = document.createElement("p");
+  p.className = "muted";
+  p.textContent = text;
+  return p;
+}
+
 function showSettings() {
   stopSpeech();
   show("tpl-settings");
@@ -1124,6 +1141,47 @@ function showSettings() {
   $("fb-url").value = (state.sync && state.sync.url) || "";
   $("fb-code").value = (state.sync && state.sync.code) || "";
   $("star-total").textContent = starTotalText();
+
+  /* Saja can only put stars on. Taking one off is deliberately kept here in
+     Settings, away from the practice screen, so it is a grown-up's decision. */
+  const renderStarList = () => {
+    const box = $("star-list");
+    if (!box) return;
+    const q = ($("star-search").value || "").trim().toLowerCase();
+    const words = [...state.stars].sort().filter((w) => !q || w.includes(q));
+    box.textContent = "";
+    if (!state.stars.size) {
+      box.appendChild(emptyNote("No starred words yet."));
+      return;
+    }
+    if (!words.length) {
+      box.appendChild(emptyNote(`No starred word matches “${q}”.`));
+      return;
+    }
+    for (const w of words) {
+      const row = document.createElement("div");
+      row.className = "star-row";
+      const label = document.createElement("span");
+      label.textContent = w;
+      const del = document.createElement("button");
+      del.className = "btn btn-grey star-del";
+      del.type = "button";
+      del.textContent = "✕";
+      del.title = `Remove the star from “${w}”`;
+      del.setAttribute("aria-label", `Remove the star from ${w}`);
+      del.addEventListener("click", () => {
+        markStar(w, false);
+        saveStars();
+        $("star-total").textContent = starTotalText();
+        renderStarList();
+      });
+      row.appendChild(label);
+      row.appendChild(del);
+      box.appendChild(row);
+    }
+  };
+  $("star-search").addEventListener("input", renderStarList);
+  renderStarList();
 
   $("btn-save-sync").addEventListener("click", async () => {
     const url = $("fb-url").value.trim();
