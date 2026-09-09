@@ -115,6 +115,23 @@ function starredForCategory(cat) {
   });
 }
 
+/* Temporary backfill for old progress: before visited/finished history was
+   tracked, many categories only show evidence through a large star list. */
+function markStarHeavyCategoriesDone() {
+  const now = Date.now();
+  let changed = false;
+  for (const cat of categoryNames()) {
+    if (isDone(cat)) continue;
+    if (starredForCategory(cat).length <= 10) continue;
+    state.done[cat] = { d: 1, t: now };
+    changed = true;
+  }
+  if (!changed) return false;
+  lsSet(LS_DONE, state.done);
+  pushProgress();
+  return true;
+}
+
 function translation(word, table) {
   if (!table) return "";
   const w = (word || "").trim().toLowerCase();
@@ -1332,6 +1349,7 @@ async function boot() {
     return;
   }
 
+  markStarHeavyCategoriesDone();
   showHome();
   // Merge any progress made on other devices, quietly.
   if (syncEndpoint()) {
