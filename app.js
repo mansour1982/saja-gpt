@@ -9,7 +9,6 @@ const LS_STARS = "saja.stars";
 const LS_STARMETA = "saja.starmeta";
 const LS_SYNC = "saja.sync";
 const LS_SPEED = "saja.speed";
-const LS_TRACK = "saja.track";
 const LS_SESSION = "saja.session";
 const LS_DONE = "saja.done";
 
@@ -706,7 +705,6 @@ function showHome() {
   $("track").checked = state.track;
   $("track").addEventListener("change", () => {
     state.track = $("track").checked;
-    lsSet(LS_TRACK, state.track);
   });
 
   wireSpeed("speed", "speed-label");
@@ -1205,7 +1203,10 @@ async function boot() {
   state.stars = starsFromMeta(state.starMeta);
   state.sync = lsGet(LS_SYNC, null);
   state.speed = lsGet(LS_SPEED, 1.0);
-  state.track = lsGet(LS_TRACK, true);
+  // Always start with "keep practising" on. Saja can switch it off for one
+  // round, but the next time the app opens it is back on - it is the setting
+  // that actually makes her finish a category.
+  state.track = true;
   state.done = lsGet(LS_DONE, {}) || {};
   state.sessions = sessionsFromStored(lsGet(LS_SESSION, null));
 
