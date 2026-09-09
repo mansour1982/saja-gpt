@@ -10,6 +10,8 @@ const LS_STARMETA = "saja.starmeta";
 const LS_SYNC = "saja.sync";
 const LS_SPEED = "saja.speed";
 const LS_TRACK = "saja.track";
+const LS_SESSION = "saja.session";
+const LS_DONE = "saja.done";
 
 const COMPLIMENTS = [
   "Goed gedaan!", "Top!", "Wat knap!", "Super!", "Helemaal goed!",
@@ -23,6 +25,10 @@ const state = {
   sync: null,             // {url, code}
   speed: 1.0,
   track: true,
+  done: {},               // category -> {d:1 finished | 0 not, t: epoch ms}
+  sessions: {},           // category -> unfinished snapshot, or a {cleared} tombstone
+  cat: "",                // category of the running session
+  mode: "all",            // "all" | "star"
   words: [],              // [{word, status, typed, attempts, firstTry}]
   index: 0,
   label: "",
@@ -218,8 +224,13 @@ function speak(word) {
   const url = audioUrl(word);
   // No recording for this text (e.g. a whole sentence) is expected, not a fault.
   if (!url) { speakBrowser(word, token); return; }
+  /* One failed word must produce at most one spoken fallback: the error event
+     and the rejected play() promise both fire for the same failure, and two
+     calls would say the word twice. */
+  let spoken = false;
   const fallback = () => {
-    if (token !== state.audioToken) return;
+    if (spoken || token !== state.audioToken) return;
+    spoken = true;
     showAudioWarning(true);
     speakBrowser(word, token);
   };
@@ -232,14 +243,16 @@ function speak(word) {
   const p = a.play();
   if (p && typeof p.catch === "function") {
     p.catch((err) => {
-      // A play() rejected by autoplay rules is not a broken file.
-      if (err && err.name === "NotAllowedError") return;
+      /* Neither autoplay rules nor an interruption by the next word mean the
+         recording is broken — speaking then would talk over good audio. */
+      const name = err && err.name;
+      if (name === "NotAllowedError" || name === "AbortError") return;
       fallback();
     });
   } else {
     showAudioWarning(false);
   }
-  a.onplaying = () => showAudioWarning(false);
+  a.onplaying = () => { spoken = true; showAudioWarning(false); };
 }
 
 function prefetch(words) {
@@ -276,26 +289,143 @@ function metaFromList(list) {
   return out;
 }
 
-function mergeMeta(local, remote) {
+/* Both stars and finished categories are merged the same way: each entry
+   carries the moment it was set, and the most recent change wins. Without this
+   an un-star (or a re-opened category) on one device is undone by the next
+   sync from another one. */
+function mergeStamped(local, remote, field) {
   const out = {};
   for (const k of new Set([...Object.keys(local), ...Object.keys(remote)])) {
     const a = local[k], b = remote[k];
     if (!a || !b) { out[k] = a || b; continue; }
     if (b.t > a.t) out[k] = b;
     else if (a.t > b.t) out[k] = a;
-    else out[k] = (a.s || b.s) ? { s: 1, t: a.t } : a; // same moment: keep it
+    else out[k] = (a[field] || b[field]) ? { [field]: 1, t: a.t } : a;
   }
   return out;
+}
+
+function mergeMeta(local, remote) {
+  return mergeStamped(local, remote, "s");
 }
 
 function starsFromMeta(meta) {
   return new Set(Object.keys(meta).filter((k) => meta[k].s === 1));
 }
 
+/* ---------------------------------------------------------------
+   Finished categories, and picking up an unfinished one again
+   --------------------------------------------------------------- */
+function markDone(cat, finished) {
+  if (!cat) return;
+  state.done[cat] = { d: finished ? 1 : 0, t: Date.now() };
+  lsSet(LS_DONE, state.done);
+}
+
+function isDone(cat) {
+  const e = state.done[cat];
+  return !!(e && e.d === 1);
+}
+
+function doneAt(cat) {
+  const e = state.done[cat];
+  return e && e.d === 1 ? e.t : 0;
+}
+
+/* " op 3 maart" — a bare timestamp means nothing to a nine-year-old. */
+function dateText(t) {
+  if (!t) return "";
+  try {
+    return " op " + new Date(t).toLocaleDateString("nl-NL",
+      { day: "numeric", month: "long" });
+  } catch (e) {
+    return "";
+  }
+}
+
+/* Everything needed to carry on later, on this device or another one. */
+function sessionSnapshot() {
+  if (!state.words.length) return null;
+  return {
+    cat: state.cat,
+    mode: state.mode,
+    label: state.label,
+    track: state.track,
+    index: state.index,
+    totalAtStart: state.totalAtStart,
+    totalAttempts: state.totalAttempts,
+    words: state.words.map((w) => ({
+      word: w.word, status: w.status, typed: w.typed,
+      attempts: w.attempts, firstTry: w.firstTry,
+    })),
+    t: Date.now(),
+  };
+}
+
+function sessionRemaining(s) {
+  if (!s || !s.words) return 0;
+  return s.words.filter((w) => (s.track ? w.status !== "correct" : w.status === "new")).length;
+}
+
+/* A snapshot is only useful if it is unfinished and still matches the word
+   list we have now — data.json grows, and old saves must not crash the app. */
+function validSession(s) {
+  if (!s || s.cleared) return null;
+  if (!Array.isArray(s.words) || !s.words.length) return null;
+  if (!s.words.every((w) => w && typeof w.word === "string")) return null;
+  if (sessionRemaining(s) === 0) return null;
+  return s;
+}
+
+/* Each category keeps its own half-finished round, so stopping halfway
+   through one category never throws away progress in another. */
+function savedFor(cat) {
+  return validSession(state.sessions[cat]);
+}
+
+function saveSessions() {
+  lsSet(LS_SESSION, state.sessions);
+  pushProgress();
+}
+
+function saveSession() {
+  const snap = sessionSnapshot();
+  if (!snap) return;
+  state.sessions[snap.cat] = snap;
+  saveSessions();
+}
+
+/* Clearing leaves a stamped tombstone; without one, another device's older
+   copy of the same round would simply come back on the next sync. */
+function clearSession(cat) {
+  const key = cat === undefined ? state.cat : cat;
+  state.sessions[key] = { cat: key, cleared: true, t: Date.now() };
+  saveSessions();
+}
+
+/* Newest decision per category wins, exactly like the finished flags. */
+function mergeSessions(local, remote) {
+  const out = { ...(local || {}) };
+  for (const [cat, r] of Object.entries(remote || {})) {
+    if (!r || typeof r !== "object") continue;
+    const l = out[cat];
+    if (!l || (r.t || 0) > (l.t || 0)) out[cat] = r;
+  }
+  return out;
+}
+
+/* Older builds stored one global snapshot. Give it a home under its own
+   category rather than dropping the round she was in the middle of. */
+function sessionsFromStored(v) {
+  if (!v || typeof v !== "object") return {};
+  if (Array.isArray(v.words)) return v.cat ? { [v.cat]: v } : {};
+  return v;
+}
+
 function saveStars() {
   lsSet(LS_STARS, [...state.stars].sort());
   lsSet(LS_STARMETA, state.starMeta);
-  pushStars();
+  pushProgress();
 }
 
 function syncEndpoint() {
@@ -305,7 +435,7 @@ function syncEndpoint() {
   return `${base}/saja/${code}.json`;
 }
 
-async function pullStars() {
+async function pullProgress() {
   const url = syncEndpoint();
   if (!url) return { ok: false, reason: "off" };
   try {
@@ -326,13 +456,30 @@ async function pullStars() {
       lsSet(LS_STARS, [...state.stars].sort());
       lsSet(LS_STARMETA, state.starMeta);
     }
-    return { ok: true, added, removed, remote: remoteList.length };
+
+    // Which categories are finished, newest decision per category wins.
+    const doneBefore = JSON.stringify(state.done);
+    state.done = mergeStamped(state.done, (body && body.done) || {}, "d");
+    const doneChanged = JSON.stringify(state.done) !== doneBefore;
+    if (doneChanged) lsSet(LS_DONE, state.done);
+
+    /* Half-finished rounds are kept per category, so stopping in one
+       category never discards the round saved for another. */
+    const sessBefore = JSON.stringify(state.sessions);
+    const remoteSessions = sessionsFromStored(
+      (body && (body.sessions || body.session)) || {}
+    );
+    state.sessions = mergeSessions(state.sessions, remoteSessions);
+    const resumed = JSON.stringify(state.sessions) !== sessBefore;
+    if (resumed) lsSet(LS_SESSION, state.sessions);
+
+    return { ok: true, added, removed, doneChanged, resumed, remote: remoteList.length };
   } catch (e) {
     return { ok: false, reason: String(e.message || e) };
   }
 }
 
-async function pushStars() {
+async function pushProgress() {
   const url = syncEndpoint();
   if (!url) return { ok: false, reason: "off" };
   try {
@@ -342,6 +489,9 @@ async function pushStars() {
       body: JSON.stringify({
         starred: [...state.stars].sort(),
         meta: state.starMeta,
+        done: state.done,
+        session: state.sessions,
+        sessions: state.sessions,
         updated: Date.now(),
       }),
     });
@@ -357,15 +507,18 @@ function syncChangeText(res) {
   const bits = [];
   if (res.added) bits.push(`${res.added} added`);
   if (res.removed) bits.push(`${res.removed} removed`);
+  if (res.resumed) bits.push("unfinished practice picked up");
+  if (res.doneChanged) bits.push("finished categories updated");
   return bits.length ? bits.join(", ") + "." : "";
 }
 
 async function syncNow() {
-  const pulled = await pullStars();
+  const pulled = await pullProgress();
   if (!pulled.ok) return pulled;
-  const pushed = await pushStars();
+  const pushed = await pushProgress();
   return pushed.ok
-    ? { ok: true, added: pulled.added, removed: pulled.removed }
+    ? { ok: true, added: pulled.added, removed: pulled.removed,
+        doneChanged: pulled.doneChanged, resumed: pulled.resumed }
     : pushed;
 }
 
@@ -389,7 +542,8 @@ function knownWords() {
    file works in both places. */
 function exportStars() {
   const words = [...state.stars].sort();
-  const blob = new Blob([JSON.stringify({ starred_words: words }, null, 2)],
+  const body = { starred_words: words, done: state.done };
+  const blob = new Blob([JSON.stringify(body, null, 2)],
                         { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -430,7 +584,19 @@ async function importStars(file) {
     if (!state.stars.has(w)) { markStar(w, true); added++; }
   }
   if (added) saveStars();
-  return { ok: true, added, skipped, total: words.length };
+
+  // Finished categories travel with the file too, for anyone not using sync.
+  let doneAdded = 0;
+  if (data && data.done && typeof data.done === "object") {
+    const before = JSON.stringify(state.done);
+    state.done = mergeStamped(state.done, data.done, "d");
+    if (JSON.stringify(state.done) !== before) {
+      lsSet(LS_DONE, state.done);
+      doneAdded = 1;
+      pushProgress();
+    }
+  }
+  return { ok: true, added, skipped, doneAdded, total: words.length };
 }
 
 /* ---------------------------------------------------------------
@@ -465,19 +631,29 @@ function showHome() {
   show("tpl-home");
 
   const sel = $("category");
+  const optionLabel = (name) =>
+    (isDone(name) ? "✅ " : "") + (savedFor(name) ? "▶️ " : "") + name;
   for (const name of [ALL_MIX, ...categoryNames()]) {
     const o = document.createElement("option");
     o.value = name;
-    o.textContent = name;
+    o.textContent = optionLabel(name);
     sel.appendChild(o);
   }
   sel.value = lsGet("saja.cat", ALL_MIX);
+
+  const relabelOptions = () => {
+    for (const o of sel.options) o.textContent = optionLabel(o.value);
+  };
 
   const refresh = () => {
     const cat = sel.value;
     const total = wordsForCategory(cat).length;
     const starred = starredForCategory(cat).length;
     $("cat-count").textContent = `Deze categorie heeft ${total} woorden.`;
+    $("done-note").textContent = isDone(cat)
+      ? `✅ Deze had je al af${dateText(doneAt(cat))}.`
+      : "";
+    $("btn-undone").hidden = !isDone(cat);
     $("star-note").textContent = starred
       ? `⭐ Je hebt hier ${starred} sterwoord${starred === 1 ? "" : "en"} om te oefenen.`
       : "⭐ Nog geen sterwoorden in deze categorie.";
@@ -485,7 +661,32 @@ function showHome() {
     $("btn-star").textContent = `⭐ ${starred} sterwoorden`;
     $("btn-star").disabled = starred === 0;
     lsSet("saja.cat", cat);
+    refreshResume();
   };
+
+  /* The offer to carry on belongs to the category she is looking at, so
+     picking a different one shows that category's own half-finished round. */
+  const refreshResume = () => {
+    const saved = savedFor(sel.value);
+    $("resume-card").hidden = !saved;
+    if (!saved) return;
+    const left = sessionRemaining(saved);
+    $("resume-text").textContent =
+      `Je was bezig met "${saved.label}". Er zijn nog ${left} ` +
+      `woord${left === 1 ? "" : "en"} te doen.`;
+  };
+
+  $("btn-resume").addEventListener("click", () => {
+    const saved = savedFor(sel.value);
+    if (saved) resumeQuiz(saved);
+  });
+
+  $("btn-undone").addEventListener("click", () => {
+    markDone(sel.value, false);
+    pushProgress();
+    relabelOptions();
+    refresh();
+  });
 
   let mode = lsGet("saja.mode", "all");
   const markMode = () => {
@@ -554,11 +755,31 @@ function startQuiz(cat, mode) {
   state.words = shuffle(pool).map((w) => ({
     word: w.toLowerCase(), status: "new", typed: "", attempts: 0, firstTry: false,
   }));
+  state.cat = cat;
+  state.mode = mode;
   state.index = 0;
   state.totalAtStart = state.words.length;
   state.totalAttempts = 0;
+  saveSession();
   showPractice();
   prefetch(state.words.slice(0, 6).map((i) => i.word));
+}
+
+/* Carry on from where she stopped, even if that was on another device. */
+function resumeQuiz(s) {
+  state.cat = s.cat;
+  state.mode = s.mode;
+  state.label = s.label;
+  state.words = s.words.map((w) => ({
+    word: w.word, status: w.status || "new", typed: w.typed || "",
+    attempts: w.attempts || 0, firstTry: !!w.firstTry,
+  }));
+  state.index = Math.min(Math.max(0, s.index | 0), state.words.length - 1);
+  state.totalAtStart = s.totalAtStart || state.words.length;
+  state.totalAttempts = s.totalAttempts || 0;
+  state.sessions[s.cat] = s;
+  showPractice();
+  prefetch(state.words.slice(state.index, state.index + 6).map((i) => i.word));
 }
 
 const current = () => state.words[state.index] || null;
@@ -751,6 +972,7 @@ function checkAnswer() {
   refreshNav();
   refreshAction();
   $("score").textContent = scoreText();
+  saveSession();
 }
 
 function letterRow(label, marks) {
@@ -769,7 +991,39 @@ function letterRow(label, marks) {
   return row;
 }
 
+/* The example sentence must contain the exact word she just practised, so no
+   stem fallback here — a near miss would show her a different spelling. */
+function sentenceFor(word) {
+  const table = state.data.nl;
+  if (!table) return "";
+  return table[(word || "").trim().toLowerCase()] || "";
+}
+
+/* Build the sentence as nodes with the word emphasised, so it stands out
+   without dropping raw HTML into the page. */
+function sentenceLine(sentence, word) {
+  const p = document.createElement("p");
+  p.className = "hint nl";
+  p.appendChild(document.createTextNode("🇳🇱 In een zin: "));
+  const re = new RegExp("(" + word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "i");
+  const parts = sentence.split(re);
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.toLowerCase() === word.toLowerCase()) {
+      const b = document.createElement("b");
+      b.textContent = part;
+      p.appendChild(b);
+    } else {
+      p.appendChild(document.createTextNode(part));
+    }
+  }
+  return p;
+}
+
 function addHints(box, word) {
+  const sentence = sentenceFor(word);
+  if (sentence) box.appendChild(sentenceLine(sentence, word));
+
   const pairs = [
     ["🇬🇧 In het Engels: ", translation(word, state.data.en), "hint"],
     ["🇸🇦 In het Arabisch: ", translation(word, state.data.ar), "hint ar"],
@@ -786,12 +1040,14 @@ function addHints(box, word) {
 function nextWord() {
   if (state.words.length < 2) { showPractice(); return; }
   state.index = (state.index + 1) % state.words.length;
+  saveSession();
   showPractice();
 }
 
 function previousWord() {
   if (state.words.length < 2) { showPractice(); return; }
   state.index = (state.index - 1 + state.words.length) % state.words.length;
+  saveSession();
   showPractice();
 }
 
@@ -805,6 +1061,11 @@ function skipWord() {
 function showResult() {
   stopSpeech();
   show("tpl-result");
+
+  // This run is over, so there is nothing left to pick up later. Only a full
+  // run counts as "finished": a star round is just the tricky words again.
+  if (state.mode === "all") markDone(state.cat, true);
+  clearSession();
 
   const got = firstTryCorrect();
   const total = state.totalAtStart || 1;
@@ -841,6 +1102,7 @@ function showResult() {
     }));
     state.index = 0;
     state.totalAtStart = state.words.length;
+    saveSession();
     showPractice();
   });
   $("btn-home").addEventListener("click", showHome);
@@ -944,6 +1206,8 @@ async function boot() {
   state.sync = lsGet(LS_SYNC, null);
   state.speed = lsGet(LS_SPEED, 1.0);
   state.track = lsGet(LS_TRACK, true);
+  state.done = lsGet(LS_DONE, {}) || {};
+  state.sessions = sessionsFromStored(lsGet(LS_SESSION, null));
 
   try {
     const r = await fetch("data.json", { cache: "default" });
@@ -958,8 +1222,8 @@ async function boot() {
   showHome();
   // Merge any progress made on other devices, quietly.
   if (syncEndpoint()) {
-    const res = await pullStars();
-    if (res.ok && res.added) showHome();
+    const res = await pullProgress();
+    if (res.ok && (res.added || res.removed || res.doneChanged || res.resumed)) showHome();
   }
 }
 

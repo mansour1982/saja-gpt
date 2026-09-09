@@ -28,10 +28,20 @@
       <p class="sub">Oefen je spelling — je kunt het!</p>
     </header>
 
+    <section class="card" id="resume-card" hidden>
+      <h2>▶️ Verder gaan</h2>
+      <p class="muted" id="resume-text"></p>
+      <div class="btn-row">
+        <button class="btn btn-green grow" id="btn-resume">▶️ Ga verder</button>
+      </div>
+    </section>
+
     <section class="card">
       <h2>1️⃣ Welke categorie?</h2>
       <select id="category" class="select"></select>
       <p class="muted" id="cat-count"></p>
+      <p class="muted" id="done-note"></p>
+      <button class="linkbtn" id="btn-undone" hidden>Vinkje weghalen</button>
       <p class="muted" id="star-note"></p>
     </section>
 
@@ -142,8 +152,9 @@
       <h2>How does it work?</h2>
       <p class="muted">
         Fill in your Firebase address and a secret code below. On every device
-        where you enter the same details, the starred words are merged
-        automatically. Without this, everything simply stays on this device.
+        where you enter the same details, the starred words, the finished
+        categories and any half-finished practice are merged automatically.
+        Without this, everything simply stays on this device.
       </p>
     </section>
 
@@ -181,6 +192,12 @@
       <input type="file" id="star-file" accept="application/json,.json" hidden>
       <p class="muted" id="backup-msg"></p>
     </section>
+
+    <p class="muted credit">
+      Some Dutch example sentences come from
+      <a href="https://tatoeba.org" target="_blank" rel="noopener">Tatoeba</a>,
+      used under CC BY 2.0 FR. The rest were written for this app.
+    </p>
 
     <button class="btn btn-green big" id="btn-back">⬅️ Back</button>
   </div>

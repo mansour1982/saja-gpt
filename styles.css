@@ -143,6 +143,8 @@ body{
 .lt.bad{color:var(--red);background:var(--yellow-lt);text-decoration:underline}
 .hint{margin:8px 0 0;font-weight:bold;color:var(--blue);font-size:15px}
 .hint.ar{font-family:var(--ar);font-size:17px;direction:rtl;text-align:right;unicode-bidi:isolate}
+.hint.nl{color:var(--ink);font-weight:normal}
+.hint.nl b{color:var(--blue);font-weight:bold}
 .note{color:#a32b33;font-size:13px;margin:8px 0 0}
 
 /* ---------- result ---------- */
@@ -161,3 +163,5 @@ body{
   .speed-label{min-width:0;font-size:13px}
   .btn{font-size:15px;padding:12px}
 }
+.credit{font-size:13px;text-align:center;margin:14px 0}
+.credit a{color:var(--blue)}
