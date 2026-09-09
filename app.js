@@ -11,6 +11,7 @@ const LS_SYNC = "saja.sync";
 const LS_SPEED = "saja.speed";
 const LS_SESSION = "saja.session";
 const LS_DONE = "saja.done";
+const LS_VISITED = "saja.visited";
 
 const COMPLIMENTS = [
   "Goed gedaan!", "Top!", "Wat knap!", "Super!", "Helemaal goed!",
@@ -25,6 +26,7 @@ const state = {
   speed: 1.0,
   track: true,
   done: {},               // category -> {d:1 finished | 0 not, t: epoch ms}
+  visited: {},            // category -> {n: times started, f: first ms, t: last ms}
   sessions: {},           // category -> unfinished snapshot, or a {cleared} tombstone
   cat: "",                // category of the running session
   mode: "all",            // "all" | "star"
@@ -331,6 +333,43 @@ function doneAt(cat) {
   return e && e.d === 1 ? e.t : 0;
 }
 
+/* "Visited" is remembered separately from "finished" and from the half-finished
+   round. A round that is finished, or stopped and cleared, leaves no session
+   behind, so without this a category she had already worked on looked untouched. */
+function markVisited(cat) {
+  if (!cat || cat === ALL_MIX) return;
+  const e = state.visited[cat] || { n: 0, f: 0, t: 0 };
+  const now = Date.now();
+  state.visited[cat] = { n: (e.n || 0) + 1, f: e.f || now, t: now };
+  lsSet(LS_VISITED, state.visited);
+}
+
+function wasVisited(cat) {
+  const e = state.visited[cat];
+  return !!(e && e.n > 0);
+}
+
+function visitedInfo(cat) {
+  return state.visited[cat] || null;
+}
+
+/* Devices merge by keeping the highest number of visits, the earliest first
+   time and the latest last time, so no device can lose another's history. */
+function mergeVisited(local, remote) {
+  const out = {};
+  for (const k of new Set([...Object.keys(local || {}), ...Object.keys(remote || {})])) {
+    const a = (local && local[k]) || {};
+    const b = (remote && remote[k]) || {};
+    const firsts = [a.f, b.f].filter((x) => typeof x === "number" && x > 0);
+    out[k] = {
+      n: Math.max(Number(a.n) || 0, Number(b.n) || 0),
+      f: firsts.length ? Math.min(...firsts) : 0,
+      t: Math.max(Number(a.t) || 0, Number(b.t) || 0),
+    };
+  }
+  return out;
+}
+
 /* " op 3 maart" — a bare timestamp means nothing to a nine-year-old. */
 function dateText(t) {
   if (!t) return "";
@@ -462,6 +501,11 @@ async function pullProgress() {
     const doneChanged = JSON.stringify(state.done) !== doneBefore;
     if (doneChanged) lsSet(LS_DONE, state.done);
 
+    // Which categories she has ever opened, merged the same forgiving way.
+    const seenBefore = JSON.stringify(state.visited);
+    state.visited = mergeVisited(state.visited, (body && body.visited) || {});
+    if (JSON.stringify(state.visited) !== seenBefore) lsSet(LS_VISITED, state.visited);
+
     /* Half-finished rounds are kept per category, so stopping in one
        category never discards the round saved for another. */
     const sessBefore = JSON.stringify(state.sessions);
@@ -489,6 +533,7 @@ async function pushProgress() {
         starred: [...state.stars].sort(),
         meta: state.starMeta,
         done: state.done,
+        visited: state.visited,
         session: state.sessions,
         sessions: state.sessions,
         updated: Date.now(),
@@ -631,8 +676,7 @@ function showHome() {
 
   const sel = $("category");
   const optionLabel = (name) =>
-    (isDone(name) ? "✅ " : "") +
-    (savedFor(name) ? "▶️ " : "") +
+    (isDone(name) ? "✅ " : savedFor(name) ? "▶️ " : wasVisited(name) ? "👀 " : "") +
     name +
     ` (${wordsForCategory(name).length} woorden)`;
   for (const name of [ALL_MIX, ...categoryNames()]) {
@@ -654,12 +698,17 @@ function showHome() {
     const names = categoryNames();
     const doneN = names.filter(isDone).length;
     const busyN = names.filter((n) => !isDone(n) && savedFor(n)).length;
+    const seenN = names.filter((n) => !isDone(n) && !savedFor(n) && wasVisited(n)).length;
     $("cat-progress").textContent =
       `✅ ${doneN} van de ${names.length} categorieën af` +
-      (busyN ? ` · ▶️ ${busyN} mee bezig` : "");
+      (busyN ? ` · ▶️ ${busyN} mee bezig` : "") +
+      (seenN ? ` · 👀 ${seenN} al eens geoefend` : "");
     $("cat-count").textContent = `Deze categorie heeft ${total} woorden.`;
+    const seen = visitedInfo(cat);
     $("done-note").textContent = isDone(cat)
       ? `✅ Deze had je al af${dateText(doneAt(cat))}.`
+      : seen && seen.n
+      ? `👀 Hier heb je al ${seen.n} keer geoefend, laatst${dateText(seen.t)}.`
       : "";
     $("btn-undone").hidden = !isDone(cat);
     $("star-note").textContent = starred
@@ -767,6 +816,7 @@ function startQuiz(cat, mode) {
   state.index = 0;
   state.totalAtStart = state.words.length;
   state.totalAttempts = 0;
+  markVisited(cat);
   saveSession();
   showPractice();
   prefetch(state.words.slice(0, 6).map((i) => i.word));
@@ -1269,6 +1319,7 @@ async function boot() {
   // that actually makes her finish a category.
   state.track = true;
   state.done = lsGet(LS_DONE, {}) || {};
+  state.visited = lsGet(LS_VISITED, {}) || {};
   state.sessions = sessionsFromStored(lsGet(LS_SESSION, null));
 
   try {
