@@ -30,6 +30,7 @@ const state = {
   sessions: {},           // category -> unfinished snapshot, or a {cleared} tombstone
   cat: "",                // category of the running session
   mode: "all",            // "all" | "star"
+  activity: "practice",   // "practice" | "test"
   words: [],              // [{word, status, typed, attempts, firstTry}]
   index: 0,
   label: "",
@@ -404,6 +405,7 @@ function sessionSnapshot() {
   return {
     cat: state.cat,
     mode: state.mode,
+    activity: state.activity,
     label: state.label,
     track: state.track,
     index: state.index,
@@ -419,6 +421,7 @@ function sessionSnapshot() {
 
 function sessionRemaining(s) {
   if (!s || !s.words) return 0;
+  if (s.activity === "test") return s.words.filter((w) => w.status === "new").length;
   return s.words.filter((w) => (s.track ? w.status !== "correct" : w.status === "new")).length;
 }
 
@@ -428,14 +431,18 @@ function validSession(s) {
   if (!s || s.cleared) return null;
   if (!Array.isArray(s.words) || !s.words.length) return null;
   if (!s.words.every((w) => w && typeof w.word === "string")) return null;
-  if (sessionRemaining(s) === 0) return null;
+  if (sessionRemaining(s) === 0 && s.activity !== "test") return null;
   return s;
 }
 
 /* Each category keeps its own half-finished round, so stopping halfway
    through one category never throws away progress in another. */
-function savedFor(cat) {
-  return validSession(state.sessions[cat]);
+function sessionKey(cat, activity) {
+  return activity === "test" ? "__saja_test__:" + encodeURIComponent(cat).replace(/\./g, "%2E") : cat;
+}
+
+function savedFor(cat, activity = "practice") {
+  return validSession(state.sessions[sessionKey(cat, activity)]);
 }
 
 function saveSessions() {
@@ -446,14 +453,14 @@ function saveSessions() {
 function saveSession() {
   const snap = sessionSnapshot();
   if (!snap) return;
-  state.sessions[snap.cat] = snap;
+  state.sessions[sessionKey(snap.cat, snap.activity)] = snap;
   saveSessions();
 }
 
 /* Clearing leaves a stamped tombstone; without one, another device's older
    copy of the same round would simply come back on the next sync. */
-function clearSession(cat) {
-  const key = cat === undefined ? state.cat : cat;
+function clearSession(cat = state.cat, activity = state.activity) {
+  const key = sessionKey(cat, activity);
   state.sessions[key] = { cat: key, cleared: true, t: Date.now() };
   saveSessions();
 }
@@ -490,6 +497,23 @@ function syncEndpoint() {
   return `${base}/saja/${code}.json`;
 }
 
+// Firebase object keys cannot contain these characters; category names can.
+const SYNC_KEY_PREFIX = "__saja_cat__:";
+function syncCategoryKeys(entries, encode) {
+  const out = {};
+  for (const [key, value] of Object.entries(entries || {})) {
+    let mapped = key;
+    if (encode && (key.startsWith(SYNC_KEY_PREFIX) || /[.#$[\]/\u0000-\u001f\u007f]/.test(key))) {
+      mapped = SYNC_KEY_PREFIX + encodeURIComponent(key).replace(/\./g, "%2E");
+    } else if (!encode && key.startsWith(SYNC_KEY_PREFIX)) {
+      try { mapped = decodeURIComponent(key.slice(SYNC_KEY_PREFIX.length)); }
+      catch (e) { console.warn("Invalid synced category key:", key); }
+    }
+    out[mapped] = value;
+  }
+  return out;
+}
+
 async function pullProgress() {
   const url = syncEndpoint();
   if (!url) return { ok: false, reason: "off" };
@@ -514,13 +538,13 @@ async function pullProgress() {
 
     // Which categories are finished, newest decision per category wins.
     const doneBefore = JSON.stringify(state.done);
-    state.done = mergeStamped(state.done, (body && body.done) || {}, "d");
+    state.done = mergeStamped(state.done, syncCategoryKeys(body && body.done, false), "d");
     const doneChanged = JSON.stringify(state.done) !== doneBefore;
     if (doneChanged) lsSet(LS_DONE, state.done);
 
     // Which categories she has ever opened, merged the same forgiving way.
     const seenBefore = JSON.stringify(state.visited);
-    state.visited = mergeVisited(state.visited, (body && body.visited) || {});
+    state.visited = mergeVisited(state.visited, syncCategoryKeys(body && body.visited, false));
     if (JSON.stringify(state.visited) !== seenBefore) lsSet(LS_VISITED, state.visited);
 
     /* Half-finished rounds are kept per category, so stopping in one
@@ -529,7 +553,7 @@ async function pullProgress() {
     const remoteSessions = sessionsFromStored(
       (body && (body.sessions || body.session)) || {}
     );
-    state.sessions = mergeSessions(state.sessions, remoteSessions);
+    state.sessions = mergeSessions(state.sessions, syncCategoryKeys(remoteSessions, false));
     const resumed = JSON.stringify(state.sessions) !== sessBefore;
     if (resumed) lsSet(LS_SESSION, state.sessions);
 
@@ -549,10 +573,10 @@ async function pushProgress() {
       body: JSON.stringify({
         starred: [...state.stars].sort(),
         meta: state.starMeta,
-        done: state.done,
-        visited: state.visited,
-        session: state.sessions,
-        sessions: state.sessions,
+        done: syncCategoryKeys(state.done, true),
+        visited: syncCategoryKeys(state.visited, true),
+        session: syncCategoryKeys(state.sessions, true),
+        sessions: syncCategoryKeys(state.sessions, true),
         updated: Date.now(),
       }),
     });
@@ -693,7 +717,7 @@ function showHome() {
 
   const sel = $("category");
   const optionLabel = (name) =>
-    (isDone(name) ? "✅ " : savedFor(name) ? "▶️ " : wasVisited(name) ? "👀 " : "") +
+    (isDone(name) ? "✅ " : savedFor(name) || savedFor(name, "test") ? "▶️ " : wasVisited(name) ? "👀 " : "") +
     name +
     ` (${wordsForCategory(name).length} woorden)`;
   for (const name of [ALL_MIX, ...categoryNames()]) {
@@ -714,8 +738,8 @@ function showHome() {
     const starred = starredForCategory(cat).length;
     const names = categoryNames();
     const doneN = names.filter(isDone).length;
-    const busyN = names.filter((n) => !isDone(n) && savedFor(n)).length;
-    const seenN = names.filter((n) => !isDone(n) && !savedFor(n) && wasVisited(n)).length;
+    const busyN = names.filter((n) => !isDone(n) && (savedFor(n) || savedFor(n, "test"))).length;
+    const seenN = names.filter((n) => !isDone(n) && !savedFor(n) && !savedFor(n, "test") && wasVisited(n)).length;
     $("cat-progress").textContent =
       `✅ ${doneN} van de ${names.length} categorieën af` +
       (busyN ? ` · ▶️ ${busyN} mee bezig` : "") +
@@ -741,17 +765,28 @@ function showHome() {
   /* The offer to carry on belongs to the category she is looking at, so
      picking a different one shows that category's own half-finished round. */
   const refreshResume = () => {
-    const saved = savedFor(sel.value);
-    $("resume-card").hidden = !saved;
-    if (!saved) return;
-    const left = sessionRemaining(saved);
-    $("resume-text").textContent =
-      `Je was bezig met "${saved.label}". Er zijn nog ${left} ` +
-      `woord${left === 1 ? "" : "en"} te doen.`;
+    const practice = savedFor(sel.value);
+    const test = savedFor(sel.value, "test");
+    $("resume-card").hidden = !practice && !test;
+    for (const [saved, textId, buttonId, name] of [
+      [practice, "resume-text", "btn-resume", "oefening"],
+      [test, "resume-test-text", "btn-resume-test", "toets"],
+    ]) {
+      $(textId).hidden = $(buttonId).hidden = !saved;
+      if (!saved) continue;
+      const left = sessionRemaining(saved);
+      $(textId).textContent = left
+        ? `Je ${name} "${saved.label}": nog ${left} woord${left === 1 ? "" : "en"} te doen.`
+        : `Je toets "${saved.label}" is klaar. Bekijk je score!`;
+    }
   };
 
   $("btn-resume").addEventListener("click", () => {
     const saved = savedFor(sel.value);
+    if (saved) resumeQuiz(saved);
+  });
+  $("btn-resume-test").addEventListener("click", () => {
+    const saved = savedFor(sel.value, "test");
     if (saved) resumeQuiz(saved);
   });
 
@@ -793,6 +828,7 @@ function showHome() {
       : "hallo, dit is de stem");
   });
   $("btn-start").addEventListener("click", () => startQuiz(sel.value, mode));
+  $("btn-start-test").addEventListener("click", () => showTestSetup(sel.value));
   $("btn-settings").addEventListener("click", showSettings);
 
   $("sync-state").textContent = syncEndpoint()
@@ -803,10 +839,50 @@ function showHome() {
   markMode();
 }
 
+function testWords(cat) {
+  const seen = new Set();
+  return wordsForCategory(cat).filter((word) => {
+    const key = word.trim().toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function showTestSetup(selectedCat) {
+  stopSpeech();
+  show("tpl-test-setup");
+  const sel = $("test-category");
+  for (const name of categoryNames()) {
+    const o = document.createElement("option");
+    const count = testWords(name).length;
+    o.value = name;
+    o.textContent = `${name} (${count} woord${count === 1 ? "" : "en"})`;
+    sel.appendChild(o);
+  }
+  sel.value = categoryNames().includes(selectedCat) ? selectedCat : "";
+
+  const refresh = () => {
+    const count = sel.value ? testWords(sel.value).length : 0;
+    $("test-count").textContent = sel.value
+      ? `Deze toets heeft ${count} woord${count === 1 ? "" : "en"}.`
+      : "Kies één categorie voor je toets.";
+    $("btn-confirm-test").disabled = !count;
+  };
+  sel.addEventListener("change", refresh);
+  $("btn-confirm-test").addEventListener("click", () => {
+    if (!sel.value || !testWords(sel.value).length) return;
+    lsSet("saja.cat", sel.value);
+    startQuiz(sel.value, "all", "test");
+  });
+  $("btn-test-back").addEventListener("click", showHome);
+  refresh();
+}
+
 /* ---------------------------------------------------------------
    QUIZ
    --------------------------------------------------------------- */
-function startQuiz(cat, mode) {
+function startQuiz(cat, mode, activity = "practice") {
   let pool;
   if (mode === "star") {
     pool = starredForCategory(cat);
@@ -820,16 +896,21 @@ function startQuiz(cat, mode) {
     pool = wordsForCategory(cat);
     state.label = cat === ALL_MIX ? "Alle categorieën" : cat;
   }
+  if (activity === "test") {
+    pool = testWords(cat);
+  }
   if (!pool.length) {
     alert("Deze categorie heeft geen woorden.");
     return;
   }
 
   state.words = shuffle(pool).map((w) => ({
-    word: w.toLowerCase(), status: "new", typed: "", attempts: 0, firstTry: false,
+    word: activity === "test" ? w.trim().toLowerCase() : w.toLowerCase(),
+    status: "new", typed: "", attempts: 0, firstTry: false,
   }));
   state.cat = cat;
   state.mode = mode;
+  state.activity = activity;
   state.index = 0;
   state.totalAtStart = state.words.length;
   state.totalAttempts = 0;
@@ -843,6 +924,8 @@ function startQuiz(cat, mode) {
 function resumeQuiz(s) {
   state.cat = s.cat;
   state.mode = s.mode;
+  state.activity = s.activity === "test" ? "test" : "practice";
+  state.track = s.track !== false;
   state.label = s.label;
   state.words = s.words.map((w) => ({
     word: w.word, status: w.status || "new", typed: w.typed || "",
@@ -851,7 +934,12 @@ function resumeQuiz(s) {
   state.index = Math.min(Math.max(0, s.index | 0), state.words.length - 1);
   state.totalAtStart = s.totalAtStart || state.words.length;
   state.totalAttempts = s.totalAttempts || 0;
-  state.sessions[s.cat] = s;
+  state.sessions[sessionKey(s.cat, state.activity)] = s;
+  if (state.activity === "test" && current().status !== "new") {
+    const next = unfinishedIndexes()[0];
+    if (next === undefined) { showResult(); return; }
+    state.index = next;
+  }
   showPractice();
   prefetch(state.words.slice(state.index, state.index + 6).map((i) => i.word));
 }
@@ -868,7 +956,8 @@ function unfinishedIndexes() {
   for (let step = 1; step <= n; step++) {
     const i = (state.index + step) % n;
     const w = state.words[i];
-    const done = state.track ? w.status === "correct" : w.status !== "new";
+    const done = state.activity === "test" ? w.status !== "new"
+      : state.track ? w.status === "correct" : w.status !== "new";
     if (!done) out.push(i);
   }
   return out;
@@ -886,14 +975,16 @@ function showPractice() {
   show("tpl-practice");
   const item = current();
 
-  $("chip").textContent = "📖 " + state.label;
-  $("score").textContent = scoreText();
+  $("chip").textContent = (state.activity === "test" ? "📝 Toets: " : "📖 ") + state.label;
+  $("score").textContent = state.activity === "test" ? "" : scoreText();
 
-  const done = correctCount();
+  const done = state.activity === "test" ? answeredCount() : correctCount();
   const total = state.totalAtStart || 1;
   $("prog").style.width = Math.round((done / total) * 100) + "%";
   $("prog-text").textContent =
-    `Woord ${state.index + 1} van de ${state.totalAtStart}      ✔️ ${done} goed`;
+    state.activity === "test"
+      ? `Woord ${state.index + 1} van de ${state.totalAtStart} · ${done} gemaakt`
+      : `Woord ${state.index + 1} van de ${state.totalAtStart}      ✔️ ${done} goed`;
 
   const status = item ? item.status : "new";
   $("prompt").textContent = {
@@ -965,8 +1056,10 @@ function refreshAction() {
 
 function refreshNav() {
   const many = state.words.length > 1;
-  $("btn-prev").disabled = !many;
-  $("btn-skip").disabled = !many;
+  $("btn-prev").hidden = state.activity === "test";
+  $("btn-skip").hidden = state.activity === "test";
+  $("btn-prev").disabled = !many || state.activity === "test";
+  $("btn-skip").disabled = !many || state.activity === "test";
 }
 
 function refreshStarButton() {
@@ -996,6 +1089,7 @@ function checkAnswer() {
   const typed = entry.value.trim().toLowerCase();
   const item = current();
   if (!item) return;
+  if (state.activity === "test" && item.status !== "new") return;
   if (!typed) { speak(item.word); return; }
 
   entry.readOnly = true;
@@ -1038,7 +1132,7 @@ function checkAnswer() {
 
     const note = document.createElement("p");
     note.className = "note";
-    note.textContent = state.track
+    note.textContent = state.track && state.activity !== "test"
       ? "Je komt vanzelf nog een keer bij dit woord terug 🔁"
       : "Onthoud dit woord goed!";
     box.appendChild(note);
@@ -1049,7 +1143,7 @@ function checkAnswer() {
   refreshStarButton();
   refreshNav();
   refreshAction();
-  $("score").textContent = scoreText();
+  $("score").textContent = state.activity === "test" ? "" : scoreText();
   saveSession();
 }
 
@@ -1116,6 +1210,14 @@ function addHints(box, word) {
 }
 
 function nextWord() {
+  if (state.activity === "test") {
+    const next = unfinishedIndexes()[0];
+    if (next === undefined) { showResult(); return; }
+    state.index = next;
+    saveSession();
+    showPractice();
+    return;
+  }
   if (state.words.length < 2) { showPractice(); return; }
   state.index = (state.index + 1) % state.words.length;
   saveSession();
@@ -1142,7 +1244,7 @@ function showResult() {
 
   // This run is over, so there is nothing left to pick up later. Only a full
   // run counts as "finished": a star round is just the tricky words again.
-  if (state.mode === "all") markDone(state.cat, true);
+  if (state.mode === "all" && state.activity === "practice") markDone(state.cat, true);
   clearSession();
 
   const got = firstTryCorrect();
@@ -1158,7 +1260,9 @@ function showResult() {
   $("result-emoji").textContent = emoji;
   $("result-title").textContent = title;
   $("result-compliment").textContent = pick(COMPLIMENTS);
-  $("result-score").textContent = `${got} van de ${total} in één keer goed`;
+  $("result-score").textContent = state.activity === "test"
+    ? `${got} / ${total} goed (${Math.round(pct * 100)}%)`
+    : `${got} van de ${total} in één keer goed`;
 
   const wrong = state.words.filter((w) => !w.firstTry).map((w) => w.word);
   const card = $("wrong-card");
@@ -1180,6 +1284,7 @@ function showResult() {
     }));
     state.index = 0;
     state.totalAtStart = state.words.length;
+    state.totalAttempts = 0;
     saveSession();
     showPractice();
   });

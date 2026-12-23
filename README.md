@@ -19,6 +19,12 @@ Runs on iPad, phone, school computer and laptop — and remembers the starred wo
 - **Translation hints** in English 🇬🇧 and Arabic 🇸🇦 after each answer.
 - **Starred words** ⭐ per category — words are starred automatically when they go wrong,
   and can be practised separately.
+- **Category test** 📝 — select "Kies een toets", choose one category, and select
+  "Start toets" to answer each
+  distinct word once. The result shows the number and percentage correct on the
+  first answer. Mistakes become starred words, but do not repeat during the test.
+  An unfinished test and practice round can be resumed independently, including
+  on another device when sync is configured. Tests do not mark practice complete.
 - **Works offline** once the app has loaded a first time.
 - **Installable** on the home screen of an iPad or phone (PWA).
 
@@ -175,6 +181,17 @@ copy of Saja's progress, however the app is started.
 **not** in git, because it is personal progress rather than part of the app.
 
 ### Running the tests
+
+The web test-mode regression tests use Python Playwright and a local Chrome or
+Playwright Chromium installation:
+
+```bash
+python3 -m unittest discover -s tests -p 'test_web_test_mode.py' -v
+```
+
+Set `CHROME_PATH` if the Chrome executable is not on the default path.
+
+The desktop tests are run separately:
 
 ```bash
 cd desktop/tests

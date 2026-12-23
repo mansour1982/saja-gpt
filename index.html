@@ -32,7 +32,11 @@
       <h2>▶️ Verder gaan</h2>
       <p class="muted" id="resume-text"></p>
       <div class="btn-row">
-        <button class="btn btn-green grow" id="btn-resume">▶️ Ga verder</button>
+        <button class="btn btn-green grow" id="btn-resume">▶️ Verder oefenen</button>
+      </div>
+      <p class="muted" id="resume-test-text"></p>
+      <div class="btn-row">
+        <button class="btn btn-purple grow" id="btn-resume-test">▶️ Verder met toets</button>
       </div>
     </section>
 
@@ -74,9 +78,31 @@
     </section>
 
     <button class="btn btn-green big" id="btn-start">🚀 START!</button>
+    <button class="btn btn-purple big" id="btn-start-test">📝 Kies een toets</button>
+    <p class="muted center">Kies een categorie voor je toets. Je doet elk woord één keer en ziet daarna je score.</p>
 
     <button class="linkbtn" id="btn-settings">☁️ Share progress between devices</button>
     <p class="sync-state" id="sync-state"></p>
+  </div>
+</template>
+
+<!-- ============ TEST SETUP ============ -->
+<template id="tpl-test-setup">
+  <div class="screen">
+    <header class="banner">
+      <h1>📝 Toets</h1>
+      <p class="sub">Kies één categorie om te toetsen</p>
+    </header>
+    <section class="card">
+      <h2><label for="test-category">Welke categorie?</label></h2>
+      <select id="test-category" class="select">
+        <option value="">Kies een categorie</option>
+      </select>
+      <p class="muted" id="test-count"></p>
+      <p class="muted">Elk woord komt één keer. Sterwoorden en de oefeninstelling gelden alleen voor oefenen.</p>
+    </section>
+    <button class="btn btn-purple big" id="btn-confirm-test">🚀 Start toets</button>
+    <button class="btn btn-grey" id="btn-test-back">⬅️ Terug</button>
   </div>
 </template>
 
