@@ -1260,6 +1260,8 @@ function showResult() {
   $("result-emoji").textContent = emoji;
   $("result-title").textContent = title;
   $("result-compliment").textContent = pick(COMPLIMENTS);
+  $("result-category").hidden = state.activity !== "test";
+  $("result-category").textContent = `📝 Categorie: ${state.label}`;
   $("result-score").textContent = state.activity === "test"
     ? `${got} / ${total} goed (${Math.round(pct * 100)}%)`
     : `${got} van de ${total} in één keer goed`;
