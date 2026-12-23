@@ -1,4 +1,4 @@
-const SHELL = "saja-shell-v24";
+const SHELL = "saja-shell-v25";
 const MEDIA = "saja-media-v1";
 
 const SHELL_FILES = [
@@ -14,7 +14,9 @@ const SHELL_FILES = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(SHELL).then((c) => c.addAll(SHELL_FILES)).then(() => self.skipWaiting())
+    caches.open(SHELL)
+      .then((c) => c.addAll(SHELL_FILES.map((url) => new Request(url, { cache: "reload" }))))
+      .then(() => self.skipWaiting())
   );
 });
 
@@ -53,17 +55,12 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // App shell: serve from cache first, refresh in the background.
+  // Keep the installed shell together; the next worker installs a new version.
   event.respondWith(
     caches.open(SHELL).then(async (cache) => {
       const hit = await cache.match(req, { ignoreSearch: true });
-      const network = fetch(req)
-        .then((res) => {
-          if (res.ok) cache.put(req, res.clone());
-          return res;
-        })
-        .catch(() => hit);
-      return hit || network;
+      if (hit) return hit;
+      return fetch(req);
     })
   );
 });

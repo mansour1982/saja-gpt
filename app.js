@@ -1260,8 +1260,15 @@ function showResult() {
   $("result-emoji").textContent = emoji;
   $("result-title").textContent = title;
   $("result-compliment").textContent = pick(COMPLIMENTS);
-  $("result-category").hidden = state.activity !== "test";
-  $("result-category").textContent = `📝 Categorie: ${state.label}`;
+  let resultCategory = $("result-category");
+  if (!resultCategory) {
+    resultCategory = document.createElement("p");
+    resultCategory.id = "result-category";
+    resultCategory.className = "chip";
+    $("result-score").before(resultCategory);
+  }
+  resultCategory.hidden = state.activity !== "test";
+  resultCategory.textContent = `📝 Categorie: ${state.label}`;
   $("result-score").textContent = state.activity === "test"
     ? `${got} / ${total} goed (${Math.round(pct * 100)}%)`
     : `${got} van de ${total} in één keer goed`;
@@ -1471,7 +1478,30 @@ document.addEventListener("DOMContentLoaded", boot);
 });
 
 if ("serviceWorker" in navigator) {
+  let hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController) { hadController = true; return; }
+    if ($("update-banner")) return;
+    const banner = document.createElement("div");
+    banner.id = "update-banner";
+    banner.className = "update-banner";
+    banner.setAttribute("role", "status");
+    const message = document.createElement("span");
+    message.textContent = "Er is een nieuwe versie. Maak je woord eerst af.";
+    const button = document.createElement("button");
+    button.className = "btn btn-purple";
+    button.textContent = "🔄 Nieuwe versie laden";
+    button.addEventListener("click", () => window.location.reload());
+    banner.append(message, button);
+    document.body.prepend(banner);
+  });
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" })
+      .then((registration) => {
+        window.addEventListener("focus", () => {
+          registration.update().catch((e) => console.warn("Update controleren mislukt:", e));
+        });
+      })
+      .catch((e) => console.warn("Offline-app starten mislukt:", e));
   });
 }

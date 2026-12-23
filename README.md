@@ -26,6 +26,9 @@ Runs on iPad, phone, school computer and laptop — and remembers the starred wo
   An unfinished test and practice round can be resumed independently, including
   on another device when sync is configured. Tests do not mark practice complete.
 - **Works offline** once the app has loaded a first time.
+- **Updates** are offered without interrupting an active round; choose
+  "Nieuwe versie laden" when ready. Older installed versions may need a reload
+  after reconnecting to pick up the first update.
 - **Installable** on the home screen of an iPad or phone (PWA).
 
 ---
